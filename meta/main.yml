@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  license: MIT
+  min_ansible_version: "2.10"
+  role_name: nxos_aaa
+  author: Chad Aiena
+  description: Ansible Role to set AAA Parameters on a cisco IOS device
+  company: Sapphire Health
+# collections: []
+# dependencies: []
+...

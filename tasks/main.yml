@@ -1,0 +1,106 @@
+
+---
+
+    - name: Ensure ISE skip log directory exists
+      ansible.builtin.file:
+        path: "{{ ise_skip_log_file | dirname }}"
+        state: directory
+        mode: '0755'
+      delegate_to: localhost
+
+    - name: Check if device exists in Cisco ISE by IP
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice?filter=ipaddress.EQ.{{ ansible_host }}"
+        method: GET
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        status_code: 200
+      register: ise_device_check
+      delegate_to: localhost
+
+    - name: Log skipped device - not found in ISE
+      ansible.builtin.lineinfile:
+        path: "{{ ise_skip_log_file }}"
+        line: "{{ now(utc=True, fmt='%Y-%m-%d %H:%M:%S UTC') }} - {{ inventory_hostname }} ({{ ansible_host }}) - not found in ISE, skipping nxos_aaa"
+        create: yes
+      delegate_to: localhost
+      when: ise_device_check.json.SearchResult.total | int == 0
+
+    - name: Skip host - device not found in Cisco ISE
+      ansible.builtin.meta: end_host
+      when: ise_device_check.json.SearchResult.total | int == 0
+
+    - name: Include Get_mgnt_vrf
+      include_role:
+        name: nxos_get_mgnt_vrf
+
+
+    - name: Enable features
+      cisco.nxos.nxos_feature:
+        feature: tacacs+
+        state: enabled
+
+
+    - name: adding host entries for tacacs
+      cisco.nxos.nxos_config:
+        lines:
+          - ip host {{item.name}} {{item.address}}
+        match: line
+      loop: "{{tacacs}}"
+
+
+    - name: Tacacs Server Host Configuration
+      cisco.nxos.nxos_aaa_server_host:
+        state: present
+        server_type: "{{item.server_type}}"       
+        host_timeout: "{{item.host_timeout}}"
+        address: "{{item.name}}"
+        key: "{{item.key}}"
+        tacacs_port: "{{item.port}}"
+        encrypt_type: "{{item.encrypt_type}}"
+      loop: "{{tacacs}}"
+
+
+    - name: adding tacacs source interface
+      cisco.nxos.nxos_config:
+        lines:
+          - ip tacacs source-interface {{mgntINT}}
+      
+
+
+    - name: Get current TACACS server group members
+      cisco.nxos.nxos_command:
+        commands:
+          - show running-config | section "aaa group server tacacs+"
+      register: nxos_tacacs_group_config
+      when: remove_undefined_servers | bool
+
+    - name: Remove undefined servers from TACACS group
+      cisco.nxos.nxos_config:
+        lines:
+          - "no server {{ item }}"
+        parents: aaa group server tacacs+ TACACS-SERVERS
+      loop: >-
+        {{ (nxos_tacacs_group_config.stdout | default(['']))[0]
+           | regex_findall('(?m)^\s+server (\S+)')
+           | difference(tacacs | map(attribute='name') | list) }}
+      when: remove_undefined_servers | bool
+
+
+    - name: create aaa group
+      cisco.nxos.nxos_config:
+        lines:          
+          - server {{item.name}}
+        parents: aaa group server tacacs+ TACACS-SERVERS
+      loop: "{{tacacs}}"
+
+    # TACACS login 
+    - name: Configure TACACS
+      cisco.nxos.nxos_config:
+        lines:
+          -  aaa authentication login default group TACACS-SERVERS

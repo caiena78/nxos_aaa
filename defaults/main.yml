@@ -1,0 +1,23 @@
+---
+LOCAL_USER: "NONE"
+LOCAL_PWD: "NONE"
+LOCAL_ENABLE: "NONE"
+tacacspwd: "Password"
+ISE_LOCATION: "NONE"
+ISE_DESCRIPTION: "NONE"
+ise_debug: false
+
+# Cisco ISE connection settings
+ise_hostname: "ise.example.org"
+ise_port: 9060
+ise_username: "admin"
+ise_password: "password"
+ise_verify: false
+
+# Path for logging hosts skipped because they were not found in ISE.
+# Relative to the playbook directory; override with an absolute path if needed.
+ise_skip_log_file: "{{ playbook_dir }}/logs/ise_not_found.log"
+
+# When true, remove any servers from aaa group server tacacs+ TACACS-SERVERS
+# that are not defined in the tacacs list variable.
+remove_undefined_servers: false
