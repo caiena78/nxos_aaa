@@ -5,6 +5,7 @@ LOCAL_ENABLE: "NONE"
 tacacspwd: "Password"
 ISE_LOCATION: "NONE"
 ISE_DESCRIPTION: "NONE"
+ISE_DEVICE_TYPE: "Device Type#All Device Types#Access Switches"
 ise_debug: false
 
 # Cisco ISE connection settings
@@ -13,6 +14,9 @@ ise_port: 9060
 ise_username: "admin"
 ise_password: "password"
 ise_verify: false
+# Name used to look up the device in ISE when the IP is not found.
+# Defaults to inventory_hostname; override per-host if ISE name differs.
+ise_device_name: "{{ inventory_hostname }}"
 
 # Path for logging hosts skipped because they were not found in ISE.
 # Relative to the playbook directory; override with an absolute path if needed.

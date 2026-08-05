@@ -8,6 +8,8 @@
         mode: '0755'
       delegate_to: localhost
 
+    # --- ISE pre-check: verify device exists before configuring AAA ---
+
     - name: Check if device exists in Cisco ISE by IP
       ansible.builtin.uri:
         url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice?filter=ipaddress.EQ.{{ ansible_host }}"
@@ -20,20 +22,222 @@
           Content-Type: "application/json"
           Accept: "application/json"
         status_code: 200
-      register: ise_device_check
+      register: ise_ip_check
       delegate_to: localhost
 
-    - name: Log skipped device - not found in ISE
+    - name: Set ISE IP found flag
+      ansible.builtin.set_fact:
+        ise_ip_found: "{{ ise_ip_check.json.SearchResult.total | int > 0 }}"
+
+    # IP found — always refresh the TACACS key
+    - name: Get full device record from ISE (IP match)
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice/{{ ise_ip_check.json.SearchResult.resources[0].id }}"
+        method: GET
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        status_code: 200
+      register: ise_ip_device_details
+      delegate_to: localhost
+      when: ise_ip_found
+
+    - name: Update TACACS key in ISE (IP match)
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice/{{ ise_ip_device_details.json.NetworkDevice.id }}"
+        method: PUT
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        body_format: json
+        body:
+          NetworkDevice: "{{ ise_ip_device_details.json.NetworkDevice | combine({'tacacsSettings': (ise_ip_device_details.json.NetworkDevice.tacacsSettings | default({})) | combine({'sharedSecret': tacacspwd, 'previousSharedSecret': tacacspwd, 'previousSharedSecretExpiry': 0})}, recursive=True) }}"
+        status_code: [200, 201]
+      delegate_to: localhost
+      when: ise_ip_found
+
+    # IP not found — try locating by device name and updating the record
+    - name: Check if device exists in Cisco ISE by name
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice?filter=name.EQ.{{ ise_device_name }}"
+        method: GET
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        status_code: 200
+      register: ise_name_check
+      delegate_to: localhost
+      when: not ise_ip_found
+
+    - name: Set ISE name found flag
+      ansible.builtin.set_fact:
+        ise_name_found: "{{ ise_name_check.json.SearchResult.total | int > 0 }}"
+      when: not ise_ip_found
+
+    - name: Get full device record from ISE (name match)
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice/{{ ise_name_check.json.SearchResult.resources[0].id }}"
+        method: GET
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        status_code: 200
+      register: ise_device_details
+      delegate_to: localhost
+      when:
+        - not ise_ip_found
+        - ise_name_found | default(false)
+
+    - name: Build ISE update payload - new IP and TACACS key
+      ansible.builtin.set_fact:
+        ise_update_body:
+          NetworkDevice: "{{ ise_device_details.json.NetworkDevice | combine({
+              'NetworkDeviceIPList': [{'ipaddress': ansible_host, 'mask': 32}],
+              'tacacsSettings': (ise_device_details.json.NetworkDevice.tacacsSettings | default({})) | combine({
+                'sharedSecret': tacacspwd,
+                'previousSharedSecret': tacacspwd,
+                'previousSharedSecretExpiry': 0
+              })
+            }, recursive=True) }}"
+      when:
+        - not ise_ip_found
+        - ise_name_found | default(false)
+
+    - name: Update device IP and TACACS settings in ISE
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice/{{ ise_device_details.json.NetworkDevice.id }}"
+        method: PUT
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        body_format: json
+        body: "{{ ise_update_body }}"
+        status_code: [200, 201]
+      register: ise_update_result
+      delegate_to: localhost
+      when:
+        - not ise_ip_found
+        - ise_name_found | default(false)
+
+    - name: ISE update debug
+      ansible.builtin.debug:
+        msg:
+          - "Updated {{ ise_device_name }} in ISE: IP set to {{ ansible_host }}"
+          - "ISE response status: {{ ise_update_result.status }}"
+      when:
+        - ise_debug | bool
+        - not ise_ip_found
+        - ise_name_found | default(false)
+
+    # Neither IP nor name found — look up NetBox for the site location, then create in ISE
+    - name: Look up site details from NetBox for ISE location
+      include_role:
+        name: netbox_getsite
+      when:
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
+
+    - name: Set ISE location from NetBox site custom field
+      ansible.builtin.set_fact:
+        ISE_LOCATION: "Location#All Locations#{{ netbox_site_response.json.custom_fields.ISE_LOCATION }}"
+      when:
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
+        - netbox_site_response is defined
+        - netbox_site_response.json.custom_fields.ISE_LOCATION is not none
+        - netbox_site_response.json.custom_fields.ISE_LOCATION | length > 0
+
+    - name: Default ISE location to All Locations when NetBox field is null
+      ansible.builtin.set_fact:
+        ISE_LOCATION: "Location#All Locations"
+      when:
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
+        - ISE_LOCATION == "NONE"
+
+    - name: Create device in ISE - not found by IP or name
+      ansible.builtin.uri:
+        url: "https://{{ ise_hostname }}:{{ ise_port }}/ers/config/networkdevice"
+        method: POST
+        url_username: "{{ ise_username }}"
+        url_password: "{{ ise_password }}"
+        force_basic_auth: yes
+        validate_certs: "{{ ise_verify }}"
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+        body_format: json
+        body:
+          NetworkDevice:
+            name: "{{ ise_device_name }}"
+            description: "{{ ISE_DESCRIPTION }}"
+            authenticationSettings:
+              enableKeyWrap: false
+              dtlsRequired: false
+              keyEncryptionKey: ""
+              messageAuthenticatorCodeKey: ""
+              keyInputFormat: "ASCII"
+              enableMultiSecret: "false"
+            tacacsSettings:
+              sharedSecret: "{{ tacacspwd }}"
+              connectModeOptions: "OFF"
+              previousSharedSecret: "{{ tacacspwd }}"
+              previousSharedSecretExpiry: 0
+            profileName: "Cisco"
+            coaPort: 1700
+            NetworkDeviceIPList:
+              - ipaddress: "{{ ansible_host }}"
+                mask: 32
+            NetworkDeviceGroupList:
+              - "{{ ISE_LOCATION }}"
+              - "IPSEC#Is IPSEC Device#No"
+              - "{{ ISE_DEVICE_TYPE }}"
+        status_code: [200, 201]
+      register: ise_create_result
+      delegate_to: localhost
+      when:
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
+
+    - name: Log newly created ISE device
       ansible.builtin.lineinfile:
         path: "{{ ise_skip_log_file }}"
-        line: "{{ now(utc=True, fmt='%Y-%m-%d %H:%M:%S UTC') }} - {{ inventory_hostname }} ({{ ansible_host }}) - not found in ISE, skipping nxos_aaa"
+        line: "{{ now(utc=True, fmt='%Y-%m-%d %H:%M:%S UTC') }} - {{ inventory_hostname }} ({{ ansible_host }}) - not found in ISE, created new device entry as {{ ise_device_name }}"
         create: yes
       delegate_to: localhost
-      when: ise_device_check.json.SearchResult.total | int == 0
+      when:
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
 
-    - name: Skip host - device not found in Cisco ISE
-      ansible.builtin.meta: end_host
-      when: ise_device_check.json.SearchResult.total | int == 0
+    - name: ISE create debug
+      ansible.builtin.debug:
+        msg:
+          - "Created {{ ise_device_name }} in ISE with IP {{ ansible_host }}"
+          - "ISE response status: {{ ise_create_result.status }}"
+      when:
+        - ise_debug | bool
+        - not ise_ip_found
+        - not (ise_name_found | default(false))
 
     - name: Include Get_mgnt_vrf
       include_role:
@@ -44,6 +248,26 @@
       cisco.nxos.nxos_feature:
         feature: tacacs+
         state: enabled
+
+    - name: Try new method to add user and enable password
+      block:
+        - name: Add local user and enable password (new method)
+          cisco.nxos.nxos_config:
+            lines:
+              - username {{LOCAL_USER}} role network-admin password {{LOCAL_PWD}}
+              #- enable secret {{LOCAL_ENABLE}}
+
+      rescue:
+        - name: Fallback to old method
+          cisco.nxos.nxos_config:
+            lines:
+              - username {{LOCAL_USER}} role network-admin password {{LOCAL_PWD}}
+              #- enable password {{LOCAL_ENABLE}}
+      when:      
+        - LOCAL_USER != "NONE"    
+        - LOCAL_PWD != "NONE"
+        - LOCAL_ENABLE != "NONE"
+
 
 
     - name: adding host entries for tacacs
