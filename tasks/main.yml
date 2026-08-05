@@ -7,6 +7,7 @@
         state: directory
         mode: '0755'
       delegate_to: localhost
+      when: ise_skip_log_file | default('', true) | length > 0
 
     # --- ISE pre-check: verify device exists before configuring AAA ---
 
@@ -228,6 +229,7 @@
       when:
         - not ise_ip_found
         - not (ise_name_found | default(false))
+        - ise_skip_log_file | default('', true) | length > 0
 
     - name: ISE create debug
       ansible.builtin.debug:
