@@ -325,8 +325,13 @@
         parents: aaa group server tacacs+ TACACS-SERVERS
       loop: "{{tacacs}}"
 
-    # TACACS login 
+    # TACACS login
     - name: Configure TACACS
       cisco.nxos.nxos_config:
         lines:
           -  aaa authentication login default group TACACS-SERVERS
+
+    - name: Configure TACACS for console login
+      cisco.nxos.nxos_config:
+        lines:
+          - aaa authentication login console group TACACS-SERVERS
