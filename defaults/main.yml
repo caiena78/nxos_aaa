@@ -5,7 +5,7 @@ LOCAL_ENABLE: "NONE"
 tacacspwd: "Password"
 ISE_LOCATION: "NONE"
 ISE_DESCRIPTION: "NONE"
-ISE_DEVICE_TYPE: "Device Type#All Device Types#Access Switches"
+ISE_DEVICE_TYPE: "Device Type#All Device Types#Nexus Switches"
 ise_debug: false
 
 # Cisco ISE connection settings
